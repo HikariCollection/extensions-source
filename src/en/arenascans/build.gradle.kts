@@ -4,7 +4,7 @@ plugins {
 
 hikari {
     name.set("Arena Scans")
-    versionCode.set(1)
+    versionCode.set(2)
     theme.set("mangathemesia")
     contentWarning.set(ContentWarning.MIXED)
 
