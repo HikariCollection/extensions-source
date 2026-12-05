@@ -14,8 +14,10 @@ import app.hikari.source.model.SMangaUpdate
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.nodes.Document
+import org.jsoup.parser.Parser
 import java.util.Calendar
 
 class MGKomik : KeiSource() {
@@ -26,6 +28,8 @@ class MGKomik : KeiSource() {
     override val versionId: Int = 2
 
     override val supportsLatest: Boolean = true
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder().apply {
         add("Referer", "$baseUrl/")
@@ -125,9 +129,30 @@ class MGKomik : KeiSource() {
 
     private fun parseMangaDetails(document: Document, manga: SManga): SManga = SManga.create().apply {
         url = manga.url
-        title = document.selectFirst(".manga-title")?.text() ?: manga.title
+        val mangaTitle = document.selectFirst(".manga-title")?.text()?.trim()?.takeIf { it.isNotBlank() } ?: manga.title
+        title = mangaTitle
         thumbnail_url = document.selectFirst("img.manga-cover-large")?.attr("abs:src") ?: manga.thumbnail_url
-        description = document.selectFirst("#sinopsisContainer p, .manga-description .sinopsis-wrapper p")?.text()
+
+        val synopsis = document.selectFirst("#sinopsisContainer p, .manga-description .sinopsis-wrapper p")
+            ?.clone()
+            ?.apply {
+                select("button.read-more-btn, #readMoreBtn, .sinopsis-dots").remove()
+            }
+            ?.text()
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+        val altTitles = extractAlternativeTitles(document, mangaTitle)
+
+        description = buildString {
+            synopsis?.let { append(it) }
+            if (altTitles.isNotEmpty()) {
+                if (isNotEmpty()) append("\n\n")
+                append("Alternative Titles:\n")
+                altTitles.joinTo(this, "\n") { "- $it" }
+            }
+        }.ifBlank { null }
+
         genre = document.select(".genre-tag").joinToString { it.text().trim() }
         status = when {
             document.selectFirst(".status-Ongoing, .status-ongoing") != null -> SManga.ONGOING
@@ -135,6 +160,25 @@ class MGKomik : KeiSource() {
             else -> SManga.UNKNOWN
         }
         initialized = true
+    }
+
+    private fun extractAlternativeTitles(document: Document, mainTitle: String): List<String> {
+        val raw = document.selectFirst("#altModalText")?.text()?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("#altPreview span, .manga-title-alt span, .manga-title-alt")
+                ?.text()
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+            ?: return emptyList()
+
+        return Parser.unescapeEntities(raw, false)
+            .split(ALT_TITLE_SEPARATOR)
+            .map { it.trim() }
+            .filter { title ->
+                title.isNotBlank() &&
+                    title.lowercase() !in EMPTY_PLACEHOLDERS &&
+                    !title.equals(mainTitle, ignoreCase = true)
+            }
+            .distinctBy { it.lowercase() }
     }
 
     private fun parseChapterList(document: Document): List<SChapter> {
@@ -212,6 +256,11 @@ class MGKomik : KeiSource() {
             else -> return 0L
         }
         return now.timeInMillis
+    }
+
+    companion object {
+        private val ALT_TITLE_SEPARATOR = Regex("""\s+/\s+|\s*[•|;\n]\s*""")
+        private val EMPTY_PLACEHOLDERS = setOf("-", "n/a", "unknown")
     }
 }
 
