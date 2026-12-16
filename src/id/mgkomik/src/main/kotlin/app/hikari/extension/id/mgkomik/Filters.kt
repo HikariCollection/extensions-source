@@ -1,19 +1,22 @@
 package app.hikari.extension.id.mgkomik
 
+import app.hikari.extension.core.UriFilter
 import app.hikari.extension.core.UriMultiSelectFilter
+import app.hikari.extension.core.UriMultiTriSelectFilter
 import app.hikari.extension.core.UriPartFilter
+import app.hikari.source.model.Filter
 import okhttp3.HttpUrl
 
 class SortFilter :
     UriPartFilter(
         "Urutkan",
-        "order_by",
+        "order",
         SORT_OPTIONS,
     ) {
     override fun addToUri(builder: HttpUrl.Builder) {
         val value = getValue()
         if (value.isNotBlank() && value != "relevance") {
-            builder.addQueryParameter("order_by", value)
+            builder.addQueryParameter("order", value)
         }
     }
 
@@ -21,9 +24,13 @@ class SortFilter :
         private val SORT_OPTIONS = arrayOf(
             Pair("Relevance", "relevance"),
             Pair("Latest", "latest"),
-            Pair("A-Z", "alphabet"),
+            Pair("Trending", "trending"),
             Pair("Most Views", "views"),
+            Pair("Rating", "rating"),
+            Pair("Most Chapters", "chapters"),
             Pair("New", "new"),
+            Pair("A-Z", "alphabet"),
+            Pair("Z-A", "za"),
         )
     }
 }
@@ -37,9 +44,9 @@ class StatusFilter :
     companion object {
         private val STATUS_OPTIONS = arrayOf(
             Pair("Semua", ""),
-            Pair("Ongoing", "on-going"),
-            Pair("Completed", "end"),
-            Pair("Hiatus", "on-hold"),
+            Pair("Ongoing", "ongoing"),
+            Pair("Completed", "completed"),
+            Pair("Hiatus", "hiatus"),
         )
     }
 }
@@ -50,11 +57,27 @@ class OperatorFilter :
         "op",
         OPERATOR_OPTIONS,
     ) {
+    override fun addToUri(builder: HttpUrl.Builder) {
+        if (getValue() == "and") {
+            builder.addQueryParameter("op", "and")
+        }
+    }
+
     companion object {
         private val OPERATOR_OPTIONS = arrayOf(
-            Pair("Match ANY", ""),
-            Pair("Match ALL", "1"),
+            Pair("Match ANY", "or"),
+            Pair("Match ALL", "and"),
         )
+    }
+}
+
+class ProjectFilter :
+    Filter.CheckBox("Hanya Project"),
+    UriFilter {
+    override fun addToUri(builder: HttpUrl.Builder) {
+        if (state) {
+            builder.addQueryParameter("tag", "project")
+        }
     }
 }
 
@@ -75,14 +98,16 @@ class TypeFilter :
 }
 
 class GenreFilter :
-    UriMultiSelectFilter(
+    UriMultiTriSelectFilter(
         "Genre",
         "genres[]",
+        "exclude[]",
         GENRE_LIST,
         joinWithComma = false,
     )
 
 private val GENRE_LIST = arrayOf(
+    Pair("4-Koma", "4-koma"),
     Pair("Action", "action"),
     Pair("Adaptation", "adaptation"),
     Pair("Adult", "adult"),
@@ -113,10 +138,7 @@ private val GENRE_LIST = arrayOf(
     Pair("Josei(W)", "joseiw"),
     Pair("Kids", "kids"),
     Pair("Magic", "magic"),
-    Pair("Manga", "manga"),
     Pair("Mangatoon", "mangatoon"),
-    Pair("Manhua", "manhua"),
-    Pair("Manhwa", "manhwa"),
     Pair("Martial Arts", "martial-arts"),
     Pair("Mature", "mature"),
     Pair("Mecha", "mecha"),
@@ -144,6 +166,7 @@ private val GENRE_LIST = arrayOf(
     Pair("Sci-fi", "sci-fi"),
     Pair("Seinen", "seinen"),
     Pair("Shoujo", "shoujo"),
+    Pair("Shoujo Ai", "shoujo-ai"),
     Pair("Shoujo AI", "shouai"),
     Pair("Shoujo(G)", "shoujog"),
     Pair("Shounen", "shounen"),
@@ -157,6 +180,7 @@ private val GENRE_LIST = arrayOf(
     Pair("System", "system"),
     Pair("Thriller", "thriller"),
     Pair("Time Travel", "time-travel"),
+    Pair("Tower", "tower"),
     Pair("Tragedy", "tragedy"),
     Pair("Transmigration", "transmigration"),
     Pair("Vampire", "vampire"),

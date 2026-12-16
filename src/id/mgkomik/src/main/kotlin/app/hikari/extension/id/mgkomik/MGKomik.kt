@@ -4,6 +4,8 @@ import app.hikari.extension.core.KeiSource
 import app.hikari.extension.core.UriFilter
 import app.hikari.extension.core.asJsoup
 import app.hikari.extension.core.get
+import app.hikari.extension.core.imgAttr
+import app.hikari.extension.core.tryParseInstant
 import app.hikari.network.GET
 import app.hikari.source.model.FilterList
 import app.hikari.source.model.MangasPage
@@ -24,8 +26,8 @@ class MGKomik : KeiSource() {
 
     override val name: String = "MG Komik"
     override val lang: String = "id"
-    override val baseUrl: String = "https://web1.mgkomik.cc"
-    override val versionId: Int = 2
+    override val baseUrl: String = "https://one.mgkomik.to"
+    override val versionId: Int = 3
 
     override val supportsLatest: Boolean = true
 
@@ -44,26 +46,17 @@ class MGKomik : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val url = baseUrl.toHttpUrl().newBuilder()
-            .addPathSegment("komik")
-            .addPathSegment("")
-            .addQueryParameter("filter", "")
-            .addQueryParameter("order_by", "trending")
-            .addQueryParameter("page", page.toString())
-            .build()
-        val document = client.get(url).asJsoup()
-        return parseMangaListing(document)
-    }
+    override suspend fun getPopularManga(page: Int): MangasPage = fetchSearchPage("trending", page)
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestUpdates(page: Int): MangasPage = fetchSearchPage("latest", page)
+
+    private suspend fun fetchSearchPage(order: String, page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder()
-            .addPathSegment("komik")
+            .addPathSegment("search")
             .addPathSegment("")
-            .addQueryParameter("filter", "")
-            .addQueryParameter("order_by", "latest")
+            .addQueryParameter("order", order)
             .addQueryParameter("page", page.toString())
             .build()
         val document = client.get(url).asJsoup()
@@ -94,34 +87,39 @@ class MGKomik : KeiSource() {
         StatusFilter(),
         TypeFilter(),
         OperatorFilter(),
+        ProjectFilter(),
         GenreFilter(),
     )
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host && !url.host.contains("mgkomik")) return null
-        val document = client.get(url).asJsoup()
-        return parseMangaDetails(document, SManga.create().apply { this.url = url.encodedPath })
+        if (url.pathSegments.getOrNull(0) != "komik") return null
+        val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
+        val mangaPath = "/komik/$slug/"
+        val document = client.get(getUrl(mangaPath)).asJsoup()
+        return parseMangaDetails(document, SManga.create().apply { this.url = mangaPath })
     }
 
     private fun parseMangaListing(document: Document): MangasPage {
-        val mangaCards = document.select(".manga-card")
+        val mangaCards = document.select("article.card")
         val mangas = mangaCards.mapNotNull { element ->
-            val link =
-                element.selectFirst("a[href]") ?: element.takeIf { it.tagName() == "a" } ?: return@mapNotNull null
+            val link = element.selectFirst("h3.card-title a[href], a.card-cover[href]")
+                ?: return@mapNotNull null
             val href = link.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val path = if (href.startsWith("http")) href.toHttpUrl().encodedPath else href
+            val coverImg = element.selectFirst("a.card-cover img")
+            val mangaTitle = element.selectFirst("h3.card-title")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                ?: coverImg?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
 
             SManga.create().apply {
                 url = path
-                title = element.selectFirst("img.manga-cover")?.attr("alt")
-                    ?: element.selectFirst(".manga-title")?.text()!!
-                thumbnail_url = element.selectFirst("img.manga-cover")?.attr("abs:src")
+                title = mangaTitle
+                thumbnail_url = coverImg?.imgAttr()
             }
         }.distinctBy { it.url }
 
-        val hasNextPage = document.select(".pagination a.page-link").any {
-            it.text().contains("Next", ignoreCase = true)
-        }
+        val hasNextPage = document.selectFirst("nav.pager a[rel=next]") != null
         return MangasPage(mangas, hasNextPage)
     }
 
@@ -129,18 +127,22 @@ class MGKomik : KeiSource() {
 
     private fun parseMangaDetails(document: Document, manga: SManga): SManga = SManga.create().apply {
         url = manga.url
-        val mangaTitle = document.selectFirst(".manga-title")?.text()?.trim()?.takeIf { it.isNotBlank() } ?: manga.title
+        val mangaTitle = document.selectFirst("h1.d-title")?.text()?.trim()?.takeIf { it.isNotBlank() } ?: manga.title
         title = mangaTitle
-        thumbnail_url = document.selectFirst("img.manga-cover-large")?.attr("abs:src") ?: manga.thumbnail_url
+        thumbnail_url = document.selectFirst(".d-cover img")?.imgAttr() ?: manga.thumbnail_url
 
-        val synopsis = document.selectFirst("#sinopsisContainer p, .manga-description .sinopsis-wrapper p")
-            ?.clone()
-            ?.apply {
-                select("button.read-more-btn, #readMoreBtn, .sinopsis-dots").remove()
-            }
-            ?.text()
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
+        val synopsisParagraphs = document.select(".info-syn .syn-body p")
+            .mapNotNull { it.text().trim().takeIf(String::isNotBlank) }
+        val synopsis = when {
+            synopsisParagraphs.isNotEmpty() -> synopsisParagraphs.joinToString("\n\n")
+            else -> document.selectFirst(".info-syn .syn-body")?.text()?.trim()?.takeIf(String::isNotBlank)
+                ?: document.selectFirst(".d-syn-short")
+                    ?.clone()
+                    ?.apply { select(".link-btn").remove() }
+                    ?.text()
+                    ?.trim()
+                    ?.takeIf(String::isNotBlank)
+        }
 
         val altTitles = extractAlternativeTitles(document, mangaTitle)
 
@@ -153,44 +155,56 @@ class MGKomik : KeiSource() {
             }
         }.ifBlank { null }
 
-        genre = document.select(".genre-tag").joinToString { it.text().trim() }
+        genre = document.select(".d-genres a.chip")
+            .ifEmpty { document.select(".info-genres a.chip") }
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString()
+
         status = when {
-            document.selectFirst(".status-Ongoing, .status-ongoing") != null -> SManga.ONGOING
-            document.selectFirst(".status-Completed, .status-completed") != null -> SManga.COMPLETED
+            document.selectFirst(".d-badges .st-txt-ongoing, .info-stats .st-txt-ongoing") != null -> SManga.ONGOING
+            document.selectFirst(".d-badges .st-txt-completed, .info-stats .st-txt-completed") != null -> SManga.COMPLETED
+            document.selectFirst(".d-badges .st-txt-hiatus, .info-stats .st-txt-hiatus") != null -> SManga.ON_HIATUS
             else -> SManga.UNKNOWN
         }
         initialized = true
     }
 
     private fun extractAlternativeTitles(document: Document, mainTitle: String): List<String> {
-        val raw = document.selectFirst("#altModalText")?.text()?.trim()?.takeIf { it.isNotBlank() }
-            ?: document.selectFirst("#altPreview span, .manga-title-alt span, .manga-title-alt")
-                ?.text()
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-            ?: return emptyList()
+        val rawTitles = document.select(".info-alts li")
+            .mapNotNull { it.text().trim().takeIf(String::isNotBlank) }
+            .ifEmpty {
+                val fallback = document.selectFirst(".d-alt")?.text()?.trim()?.takeIf(String::isNotBlank)
+                    ?: return emptyList()
+                Parser.unescapeEntities(fallback, false)
+                    .split(ALT_TITLE_SEPARATOR)
+                    .map { it.trim() }
+            }
 
-        return Parser.unescapeEntities(raw, false)
-            .split(ALT_TITLE_SEPARATOR)
-            .map { it.trim() }
-            .filter { title ->
-                title.isNotBlank() &&
-                    title.lowercase() !in EMPTY_PLACEHOLDERS &&
-                    !title.equals(mainTitle, ignoreCase = true)
+        return rawTitles
+            .filter { alt ->
+                alt.isNotBlank() &&
+                    alt.lowercase() !in EMPTY_PLACEHOLDERS &&
+                    !alt.equals(mainTitle, ignoreCase = true)
             }
             .distinctBy { it.lowercase() }
     }
 
     private fun parseChapterList(document: Document): List<SChapter> {
-        return document.select("#chapterList .chapter-list-item").mapNotNull { element ->
-            val link = element.selectFirst("a.chapter-link") ?: return@mapNotNull null
+        return document.select("#chList li").mapNotNull { element ->
+            val link = element.selectFirst("a[href]") ?: return@mapNotNull null
             val href = link.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val path = if (href.startsWith("http")) href.toHttpUrl().encodedPath else href
+            val timeEl = link.selectFirst("time")
+            val timestamp = tryParseInstant(timeEl?.attr("datetime")?.takeIf { it.isNotBlank() })
+                .takeIf { it > 0L }
+                ?: parseRelativeDate(timeEl?.text().orEmpty())
 
             SChapter.create().apply {
                 url = path
-                name = link.selectFirst(".chapter-number")?.text() ?: link.text()
-                date_upload = parseRelativeDate(link.selectFirst(".chapter-date")?.text().orEmpty())
+                name = link.selectFirst(".ch-name")?.text()?.trim()?.takeIf { it.isNotBlank() } ?: link.text().trim()
+                date_upload = timestamp
             }
         }
     }
@@ -215,8 +229,11 @@ class MGKomik : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val document = client.get(getUrl(chapter.url)).asJsoup()
-        return document.select(".reading-content img[src]").mapIndexed { index, img ->
-            val imageUrl = img.attr("abs:src")
+        val images = document.select("#rdPages .rd-page img").ifEmpty {
+            document.select("#rdPages img")
+        }
+        return images.mapIndexedNotNull { index, img ->
+            val imageUrl = img.imgAttr() ?: return@mapIndexedNotNull null
             Page(index, imageUrl = imageUrl)
         }
     }
