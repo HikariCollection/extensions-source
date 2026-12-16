@@ -4,7 +4,7 @@ plugins {
 
 hikari {
     name.set("MG Komik")
-    versionCode.set(4)
+    versionCode.set(5)
     libVersion.set("1.1")
     contentWarning.set(ContentWarning.SAFE)
 
@@ -12,6 +12,6 @@ hikari {
         lang.set("id")
         baseUrl = "https://one.mgkomik.to"
         mirrorUrl("https://web1.mgkomik.cc")
-        versionId.set(3)
+        versionId.set(2)
     }
 }

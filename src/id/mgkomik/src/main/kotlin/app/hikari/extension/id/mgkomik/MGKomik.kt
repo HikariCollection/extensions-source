@@ -27,7 +27,7 @@ class MGKomik : KeiSource() {
     override val name: String = "MG Komik"
     override val lang: String = "id"
     override val baseUrl: String = "https://one.mgkomik.to"
-    override val versionId: Int = 3
+    override val versionId: Int = 2
 
     override val supportsLatest: Boolean = true
 
